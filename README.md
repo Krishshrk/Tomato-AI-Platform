@@ -1,18 +1,18 @@
 # Tomato AI Platform
 
-Python reference implementation of Tomato's internal model gateway. It exposes an OpenAI style `POST /v1/chat/completions`, a team and prompt control API, a small admin dashboard, an async trace pipeline, a prompt evaluator, and a refund agent. The default local backend is deterministic mock inference. To use real models, configure at least two provider credentials.
+Python reference implementation of Tomato's internal model gateway. It exposes an OpenAI style `POST /v1/chat/completions`, a team and prompt control API, an admin dashboard, an async trace pipeline, a prompt evaluator, and a refund agent. Local runs use deterministic mock inference unless provider keys are configured. The zero-cost provider adapters are Gemini and Groq.
 
 ## Run with the service stack
 
 Requires Docker Compose. Set provider keys in the environment, then:
 
-```sh
-export OPENAI_API_KEY=...
-export ANTHROPIC_API_KEY=...
-docker compose up --build
+```powershell
+$env:GEMINI_API_KEY="your-google-ai-studio-key"
+$env:GROQ_API_KEY="your-groq-cloud-key"
+docker compose up -d --build
 ```
 
-Open `http://localhost:8000`. The stack uses pgvector/Postgres for control state, durable trace records and vector cache, and Redis for per-key RPM counters plus a Redis Streams trace queue. `TOMATO_EVAL_HOOKS=1` enables the exact evaluation team/provider hooks. For local development without Docker, install `requirements.txt`, set `TOMATO_EVAL_HOOKS=1`, and run `uvicorn app.main:app --reload`; JSON file and process-local backends are used unless `DATABASE_URL` and `REDIS_URL` are set.
+Open `http://localhost:8000`. The stack uses pgvector/Postgres for control state, durable trace records and vector cache, and Redis for per-key RPM counters plus a Redis Streams trace queue. The dashboard creates teams and keys, edits budgets/routing/cache policy, and shows usage and traces. `TOMATO_EVAL_HOOKS=1` enables the exact evaluation team/provider hooks. For local development without Docker, install `requirements.txt`, set `TOMATO_EVAL_HOOKS=1`, and run `uvicorn app.main:app --reload`; JSON file and process-local backends are used unless `DATABASE_URL` and `REDIS_URL` are set.
 
 Create a team and key:
 
@@ -22,7 +22,7 @@ curl -X POST http://localhost:8000/api/eval/team \
   -d '{"name":"refunds","rpm":60,"budget_inr":100,"blocked_topics":["investment advice"]}'
 ```
 
-Use the returned `api_key` as `Authorization: Bearer ...`. Send `model: "auto"` to use the team's routing policy (`cheapest`, `fastest`, or `best_quality`). `X-Tomato-Chaos: fail-provider=openai` injects a request-scoped provider failure and routes to an alternate or the local mock. Provider names are returned by `/api/eval/providers`.
+Use the returned `api_key` as `Authorization: Bearer ...`. Send `model: "auto"` to use the team's routing policy (`cheapest`, `fastest`, or `best_quality`). With only Gemini and Groq keys configured, cheapest routes to the free Groq model first and falls back to Gemini; fastest uses Groq first and best quality prefers Gemini. `X-Tomato-Chaos: fail-provider=groq` injects a request-scoped provider failure. Provider names are returned by `/api/eval/providers`.
 
 ```sh
 curl http://localhost:8000/v1/chat/completions \
@@ -50,7 +50,9 @@ The request path emits a trace to Redis Streams and does not wait for trace pers
 
 ## Limits and known boundaries
 
-OpenAI and Groq use the OpenAI chat protocol; Anthropic has a native messages adapter. Provider pricing is a configurable starter table in `app/main.py`; replace it with your negotiated INR rates before relying on spend controls. Provider accounting uses returned token usage, while cache hits are charged zero. The local mock allows end-to-end walkthroughs without credentials; it is not a substitute for configuring two live providers. Requests can provide `prompt_name` and `prompt_variables` to use the active registry version without redeploying.
+Gemini and Groq use their OpenAI-compatible chat endpoints. Defaults are `gemini-3.5-flash-lite` and Groq's `openai/gpt-oss-20b`; override with `GEMINI_MODEL` and `GROQ_MODEL`. Google marks Gemini 3.5 Flash-Lite input/output free on eligible Free Tier projects; exact quotas and eligibility are project-specific in AI Studio. Google says Free Tier content can be used to improve its products, so don't send sensitive production prompts under those terms. Groq's current free-plan table lists `openai/gpt-oss-20b` at 10 RPM and 100 RPD, with organization-level limits; check your account's live limits. [Google Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing), [Gemini OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai), [Groq rate limits](https://console.groq.com/docs/rate-limits).
+
+The usage/cost table is zero for these free model configurations, but the gateway cannot determine whether your provider account is eligible for a free tier or has billing enabled. Provider accounting uses returned tokens; cache hits are charged zero. Requests can provide `prompt_name` and `prompt_variables` to use the active registry version without redeploying.
 
 The service uses a JSON snapshot in Postgres for the control plane and indexed Postgres rows for traces/cache. At larger scale, split control entities into relational tables, partition traces, and move inference to multiple gateway replicas. The in-memory circuit breaker is per process and does not coordinate across replicas. Provider streaming currently emits an OpenAI SSE response after the upstream completion has been collected; it preserves stream API shape and tool deltas but is not token-by-token upstream streaming. The local load result below is an in-process mock measurement, not an end-to-end deployment benchmark.
 
@@ -69,8 +71,8 @@ With Docker Compose running, verify the containerized gateway, SSE response shap
 python scripts/compose_smoke.py
 ```
 
-That smoke run passed all eight checks against the current Compose stack using the local mock provider. No provider credentials are available in this environment, so it does not validate real OpenAI/Anthropic traffic.
+The Compose smoke run passed all eleven checks against the stack using the local mock provider, including rendering the admin UI and saving a team policy. Provider credentials are not installed in this environment, so it does not validate real Gemini/Groq traffic.
 
 The load harness sends 50 concurrent SSE-shaped mock-provider requests through FastAPI's in-process ASGI transport. The latest local run reported p50 22.00 ms and p95 32.20 ms for 50 requests. That is a local gateway-path measurement with provider time excluded by using the mock, not a Docker, network, or production SLO measurement. Run `LOAD_ROUNDS=10` (PowerShell: `$env:LOAD_ROUNDS=10; python scripts/load_test.py`) to repeat batches.
 
-The smoke tests do not establish full checklist completion. Specifically, upstream token-by-token streaming, a user-facing team/key/policy admin UI, a separate durable eval worker, shadow traffic, a production-grade embedding model, and live two-provider fallback tests remain open. Dashboard and eval comparisons are prototypes; the local mock measurement must not be presented as the production 50-stream SLO.
+The smoke tests do not establish full checklist completion. Specifically, upstream token-by-token streaming, a separate durable eval worker, shadow traffic, a production-grade embedding model, and live two-provider fallback tests remain open. Dashboard and eval comparisons are prototypes; the local mock measurement must not be presented as the production 50-stream SLO.

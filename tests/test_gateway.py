@@ -29,6 +29,10 @@ class GatewaySmokeTests(unittest.TestCase):
 
     def test_chat_tools_stream_chaos_cache_and_policy(self):
         with TestClient(main.app) as client:
+            ui=client.get("/")
+            self.assertEqual(ui.status_code,200)
+            self.assertIn("Create a team and API key",ui.text)
+            self.assertIn("Save settings",ui.text)
             key = self.create_team(client, rpm=50, blocked_topics=["weapons"])
             headers = {"Authorization": f"Bearer {key}"}
             self.assertIn("mock", client.get("/api/eval/providers").json()["providers"])
@@ -74,6 +78,20 @@ class GatewaySmokeTests(unittest.TestCase):
             self.assertEqual(over.json()["detail"]["error"], "token_budget_exceeded")
             team = next(t for t in client.get("/api/teams").json()["teams"] if t["token_budget"]==1)
             self.assertGreater(team["tokens"], 1)
+
+    def test_gemini_and_groq_free_provider_keys_are_discoverable(self):
+        old_gemini=os.environ.get("GEMINI_API_KEY"); old_groq=os.environ.get("GROQ_API_KEY")
+        os.environ["GEMINI_API_KEY"]="test-gemini"; os.environ["GROQ_API_KEY"]="test-groq"
+        try:
+            self.assertIn("gemini",main.providers())
+            self.assertIn("groq",main.providers())
+            self.assertEqual(main.policy_order("fastest")[0],"groq")
+            self.assertEqual(main.policy_order("best_quality")[0],"gemini")
+        finally:
+            if old_gemini is None: os.environ.pop("GEMINI_API_KEY",None)
+            else: os.environ["GEMINI_API_KEY"]=old_gemini
+            if old_groq is None: os.environ.pop("GROQ_API_KEY",None)
+            else: os.environ["GROQ_API_KEY"]=old_groq
 
     def test_pii_is_redacted_before_provider(self):
         with TestClient(main.app) as client:

@@ -17,7 +17,8 @@ PG_URL=os.getenv("DATABASE_URL"); REDIS_URL=os.getenv("REDIS_URL"); RDB=redis.Re
 LOCAL_DB=None; LOCAL_FLUSH=None; LOCAL_REV=0
 TELEMETRY = defaultdict(lambda: {"hits":0,"misses":0}); WINDOWS=defaultdict(deque); BREAKERS={}; CACHE={}
 # INR per million tokens; replace with contracted regional rates in production.
-PRICES={"openai":{"in":12.45,"out":49.80},"anthropic":{"in":66.40,"out":332.00},"groq":{"in":4.15,"out":6.64}}
+PRICES={"openai":{"in":12.45,"out":49.80},"anthropic":{"in":66.40,"out":332.00},"groq":{"in":0.0,"out":0.0}}
+PRICES["gemini"]={"in":0.0,"out":0.0}
 PHONE=re.compile(r"(?<!\d)(?:\+?91[\s-]?)?[6-9]\d{9}(?!\d)"); EMAIL=re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}"); AADHAAR=re.compile(r"(?<!\d)\d{4}[ -]?\d{4}[ -]?\d{4}(?!\d)"); PAN=re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b",re.I)
 
 def scrub(s):
@@ -55,13 +56,14 @@ def providers():
     if os.getenv("OPENAI_API_KEY"): out.append("openai")
     if os.getenv("ANTHROPIC_API_KEY"): out.append("anthropic")
     if os.getenv("GROQ_API_KEY"): out.append("groq")
+    if os.getenv("GEMINI_API_KEY"): out.append("gemini")
     # Mock provider is useful for local walkthroughs and guarantees deterministic demos.
     out.append("mock"); return out
 def policy_order(policy):
     names=providers(); real=[p for p in names if p!="mock"]
     if policy=="cheapest": real.sort(key=lambda p:PRICES.get(p,{}).get("in",99))
     elif policy=="fastest": real.sort(key=lambda p:{"groq":0,"openai":1,"anthropic":2}.get(p,3))
-    else: real.sort(key=lambda p:{"anthropic":0,"openai":1,"groq":2}.get(p,3))
+    else: real.sort(key=lambda p:{"gemini":0,"anthropic":1,"openai":2,"groq":3}.get(p,4))
     return real or ["mock"]
 def embed(s):
     # Local deterministic feature embedding (word and character n-grams), no text leaves the process.
@@ -135,9 +137,13 @@ async def call_provider(provider,model,messages,data,stream=False):
     if provider=="mock":
         result=mock_reply(messages,data.get("tools")); usage={"prompt_tokens":max(1,len(prompt_text(messages).split())),"completion_tokens":20}
         return result,usage
-    if provider in ("openai","groq"):
-        key=os.getenv(provider.upper()+"_API_KEY"); base=os.getenv(provider.upper()+"_BASE_URL", "https://api.openai.com/v1" if provider=="openai" else "https://api.groq.com/openai/v1")
+    if provider in ("openai","groq","gemini"):
+        key=os.getenv(provider.upper()+"_API_KEY")
+        defaults={"openai":"https://api.openai.com/v1","groq":"https://api.groq.com/openai/v1","gemini":"https://generativelanguage.googleapis.com/v1beta/openai"}
+        default_models={"openai":"gpt-4o-mini","groq":"openai/gpt-oss-20b","gemini":"gemini-3.5-flash-lite"}
+        base=os.getenv(provider.upper()+"_BASE_URL",defaults[provider])
         payload={k:v for k,v in data.items() if k in {"messages","temperature","top_p","max_tokens","tools","tool_choice","response_format"}}; payload.update(model=model if model!="auto" else os.getenv(provider.upper()+"_MODEL","gpt-4o-mini"),stream=False)
+        if model=="auto": payload["model"]=os.getenv(provider.upper()+"_MODEL",default_models[provider])
         async with httpx.AsyncClient(timeout=httpx.Timeout(25)) as client:
             r=await client.post(base.rstrip("/")+"/chat/completions",json=payload,headers={"Authorization":"Bearer "+key}); r.raise_for_status(); obj=r.json(); c=obj["choices"][0]["message"]
             return {"content":c.get("content"),"tool_calls":c.get("tool_calls")},obj.get("usage",{})
@@ -318,5 +324,5 @@ async def chat(request:Request,authorization:str|None=Header(default=None),x_tom
 
 @app.get("/",response_class=HTMLResponse)
 def home():
-    return """<!doctype html><html><head><title>Tomato AI Platform</title><style>body{font:15px system-ui;background:#f6f7fb;color:#172033;margin:35px}h1{color:#d83a37}section{background:white;padding:20px;margin:14px 0;border-radius:10px;box-shadow:0 2px 8px #0001}table{border-collapse:collapse;width:100%}td,th{padding:9px;text-align:left;border-bottom:1px solid #ddd}code{background:#eee;padding:3px}</style></head><body><h1>🍅 Tomato AI Platform</h1><p>Gateway, team controls and asynchronous request traces</p><section><h2>Teams and spend</h2><div id="teams">Loading…</div></section><section><h2>Latest traces</h2><div id="traces">Loading…</div></section><script>async function load(){let d=await(await fetch('/api/dashboard')).json();document.querySelector('#teams').innerHTML='<table><tr><th>Team</th><th>Requests</th><th>Spend (₹)</th><th>p50</th><th>p95</th><th>Error rate</th><th>Cache hits</th></tr>'+d.teams.map(x=>`<tr><td>${x.team}</td><td>${x.requests}</td><td>${x.spend_inr}</td><td>${x.p50_ms} ms</td><td>${x.p95_ms} ms</td><td>${(x.error_rate*100).toFixed(1)}%</td><td>${x.cache_hits}</td></tr>`).join('')+'</table>';let t=await(await fetch('/api/traces')).json();document.querySelector('#traces').innerHTML='<table><tr><th>Trace</th><th>Team</th><th>Provider</th><th>Tokens</th><th>₹</th><th>Latency</th><th>Cache</th><th>Fallback</th></tr>'+t.traces.slice().reverse().slice(0,30).map(x=>`<tr><td>${x.id}</td><td>${x.team_id}</td><td>${x.provider}</td><td>${x.prompt_tokens+x.completion_tokens}</td><td>${x.cost_inr}</td><td>${x.latency_ms} ms</td><td>${x.cache_hit}</td><td>${x.fallback}</td></tr>`).join('')+'</table>'}load();setInterval(load,5000)</script></body></html>"""
+    return HTMLResponse((Path(__file__).resolve().parents[1]/"static"/"index.html").read_text(encoding="utf-8"))
 

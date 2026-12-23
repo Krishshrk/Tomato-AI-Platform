@@ -6,11 +6,11 @@ from urllib.request import Request, urlopen
 
 BASE = "http://127.0.0.1:8000"
 
-def request(path, body=None, key=None, headers=None):
+def request(path, body=None, key=None, headers=None, method=None):
     hdr = {"Content-Type": "application/json", **(headers or {})}
     if key: hdr["Authorization"] = f"Bearer {key}"
     raw = json.dumps(body).encode() if body is not None else None
-    req = Request(BASE + path, data=raw, headers=hdr)
+    req = Request(BASE + path, data=raw, headers=hdr, method=method)
     with urlopen(req, timeout=30) as response:
         data = response.read()
         return response.status, data, response.headers
@@ -18,8 +18,13 @@ def request(path, body=None, key=None, headers=None):
 def main():
     _, health_raw, _ = request("/health")
     health = json.loads(health_raw)
+    _, ui_raw, _ = request("/")
+    ui = ui_raw.decode()
     _, created_raw, _ = request("/api/eval/team", {"name":"compose-smoke","rpm":200,"budget_inr":100,"token_budget":10000})
     key = json.loads(created_raw)["api_key"]
+    team_id = json.loads(created_raw)["team_id"]
+    _, updated_raw, _ = request(f"/api/teams/{team_id}",{"policy":"fastest","cache_threshold":0.95},method="PATCH")
+    updated = json.loads(updated_raw)
     messages = [{"role":"user","content":"hello from compose"}]
     _, normal_raw, _ = request("/v1/chat/completions", {"model":"auto","messages":messages}, key)
     normal = json.loads(normal_raw)
@@ -42,6 +47,8 @@ def main():
     traces = json.loads(traces_raw)["traces"]
     checks = {
         "health": health["status"] == "ok",
+        "admin_ui": "Create a team and API key" in ui and "Save settings" in ui,
+        "team_policy_update": updated["policy"] == "fastest" and updated["cache_threshold"] == 0.95,
         "normal_chat": normal["choices"][0]["finish_reason"] == "stop",
         "semantic_cache_hit": cached.get("tomato",{}).get("cache_hit") is True,
         "sse_done": b"data: [DONE]" in stream_raw,
