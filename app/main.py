@@ -16,9 +16,10 @@ DATA = Path(os.getenv("TOMATO_DATA", "data.json")); LOCK = asyncio.Lock(); TRACE
 PG_URL=os.getenv("DATABASE_URL"); REDIS_URL=os.getenv("REDIS_URL"); RDB=redis.Redis.from_url(REDIS_URL,decode_responses=True) if REDIS_URL else None
 LOCAL_DB=None; LOCAL_FLUSH=None; LOCAL_REV=0
 TELEMETRY = defaultdict(lambda: {"hits":0,"misses":0}); WINDOWS=defaultdict(deque); BREAKERS={}; CACHE={}
-# INR per million tokens; replace with contracted regional rates in production.
-PRICES={"openai":{"in":12.45,"out":49.80},"anthropic":{"in":66.40,"out":332.00},"groq":{"in":0.0,"out":0.0}}
-PRICES["gemini"]={"in":0.0,"out":0.0}
+# INR per million tokens. Gemini/Groq defaults remain zero; configurable rates
+# can be used for internal estimates or demos (these are not provider invoices).
+PRICES={"openai":{"in":12.45,"out":49.80},"anthropic":{"in":66.40,"out":332.00},"groq":{"in":float(os.getenv("GROQ_INPUT_RATE_INR_PER_MILLION", "0")),"out":float(os.getenv("GROQ_OUTPUT_RATE_INR_PER_MILLION", "0"))}}
+PRICES["gemini"]={"in":float(os.getenv("GEMINI_INPUT_RATE_INR_PER_MILLION", "0")),"out":float(os.getenv("GEMINI_OUTPUT_RATE_INR_PER_MILLION", "0"))}
 PHONE=re.compile(r"(?<!\d)(?:\+?91[\s-]?)?[6-9]\d{9}(?!\d)"); EMAIL=re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}"); AADHAAR=re.compile(r"(?<!\d)\d{4}[ -]?\d{4}[ -]?\d{4}(?!\d)"); PAN=re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b",re.I)
 
 def scrub(s):
