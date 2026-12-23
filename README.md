@@ -71,7 +71,7 @@ With Docker Compose running, verify the containerized gateway, SSE response shap
 python scripts/compose_smoke.py
 ```
 
-The Compose smoke run passed all eleven checks against the stack using the local mock provider, including rendering the admin UI and saving a team policy. Provider credentials are not installed in this environment, so it does not validate real Gemini/Groq traffic.
+The Compose smoke run passed all eleven checks against the stack using the local mock provider, including rendering the admin UI and saving a team policy. With Gemini/Groq keys configured in `.env`, run `python scripts/live_provider_check.py` to exercise each real adapter through `model: auto` without printing keys. A live run in this workspace has successfully received non-empty answers from both providers.
 
 The load harness sends 50 concurrent SSE-shaped mock-provider requests through FastAPI's in-process ASGI transport. The latest local run reported p50 22.00 ms and p95 32.20 ms for 50 requests. That is a local gateway-path measurement with provider time excluded by using the mock, not a Docker, network, or production SLO measurement. Run `LOAD_ROUNDS=10` (PowerShell: `$env:LOAD_ROUNDS=10; python scripts/load_test.py`) to repeat batches.
 
