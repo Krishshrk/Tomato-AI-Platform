@@ -1,0 +1,44 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: tomato
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tomato-local}
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["redis-data:/data"]
+  gateway:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      TOMATO_EVAL_HOOKS: "1"
+      DATABASE_URL: postgresql://tomato:${POSTGRES_PASSWORD:-tomato-local}@postgres:5432/tomato
+      REDIS_URL: redis://redis:6379/0
+      TOMATO_DATA: /platform/persist/data.json
+    volumes: ["tomato-data:/platform/persist"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_started}
+  refund-agent:
+    profiles: ["agent"]
+    build: .
+    command: ["python", "-m", "app.refund_agent"]
+    environment:
+      TOMATO_GATEWAY: http://gateway:8000/v1/chat/completions
+      TOMATO_API_KEY: ${TOMATO_API_KEY:-}
+    depends_on: [gateway]
+volumes:
+  tomato-data:
+  postgres-data:
+  redis-data:
