@@ -20,7 +20,7 @@ flowchart LR
   Agent --> Orders[(Mock orders DB)]
 ```
 
-`gateway` is the only synchronous model-facing service. Provider calls are made in the request handler; trace persistence is downstream of the Redis Streams enqueue. The current deployment runs the control API and dashboard in the gateway process. Evaluation jobs run as asyncio background tasks in that process, rather than a separately scaled worker service.
+`gateway` is the only synchronous model-facing service. Provider calls are made in the request handler; trace persistence is downstream of the Redis Streams enqueue. The dashboard and control API run in the gateway and require HTTP Basic authentication. Evaluation jobs remain asyncio tasks in the gateway. The trace consumer is a separate `trace-worker` process so a request-serving platform does not need to keep a queue consumer alive in its web process.
 
 ## Request hot path
 
@@ -40,7 +40,9 @@ Vectors are deterministic local word/character feature vectors, stored and searc
 
 ## Trace fields and queue behavior
 
-Each successful model request records team, policy route, selected provider, model, provider token counts, configured INR cost, total gateway latency, cache result, fallback flag, and timestamp. With Redis configured, the gateway appends the trace payload to `tomato:traces`; the worker writes a normalized Postgres trace row and a control-plane snapshot. The API does not wait for that database write. Queue append itself is on the hot path. Local mode uses an in-process asyncio queue.
+Each successful model request records team, policy route, selected provider, model, provider token counts, configured INR cost, total gateway latency, cache result, fallback flag, and timestamp. With Redis configured, the gateway appends the trace payload to `tomato:traces`; the separate worker writes a normalized Postgres trace row and a control-plane snapshot, then acknowledges the stream message. Failed writes remain pending and are reclaimed with `XAUTOCLAIM`; trace IDs are idempotent in the control snapshot. The API does not wait for database persistence. Queue append itself is on the hot path. Local mode without Redis uses an in-process asyncio queue.
+
+Render deploys the gateway as a Docker web service, the trace consumer as a Docker background worker, Postgres with pgvector, and Redis-compatible Key Value in one region. The gateway sets `TOMATO_TRACE_WORKER=0`; the standalone worker runs `python -m app.trace_worker`. This removes the long-running consumer from Vercel-style request functions. The admin UI and all `/api/*` control routes require Basic Auth; `TOMATO_EVAL_HOOKS=1` intentionally opens only the named team/provider evaluation hooks for test deployments.
 
 ## Walkthrough questions
 

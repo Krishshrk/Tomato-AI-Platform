@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 os.environ["TOMATO_EVAL_HOOKS"] = "1"
+os.environ["TOMATO_ADMIN_PASSWORD"] = "test-admin-password"
 from app import main
 
 
@@ -29,7 +30,7 @@ class GatewaySmokeTests(unittest.TestCase):
 
     def test_chat_tools_stream_chaos_cache_and_policy(self):
         with TestClient(main.app) as client:
-            ui=client.get("/")
+            ui=client.get("/",auth=("admin",os.environ["TOMATO_ADMIN_PASSWORD"]))
             self.assertEqual(ui.status_code,200)
             self.assertIn("Create a team and API key",ui.text)
             self.assertIn("Save settings",ui.text)
@@ -76,8 +77,14 @@ class GatewaySmokeTests(unittest.TestCase):
             })
             self.assertEqual(over.status_code, 429)
             self.assertEqual(over.json()["detail"]["error"], "token_budget_exceeded")
-            team = next(t for t in client.get("/api/teams").json()["teams"] if t["token_budget"]==1)
+            team = next(t for t in client.get("/api/teams",auth=("admin",os.environ["TOMATO_ADMIN_PASSWORD"])).json()["teams"] if t["token_budget"]==1)
             self.assertGreater(team["tokens"], 1)
+
+    def test_admin_requires_basic_auth(self):
+        with TestClient(main.app) as client:
+            self.assertEqual(client.get("/").status_code, 401)
+            self.assertEqual(client.get("/",auth=("admin","wrong-password")).status_code, 401)
+            self.assertEqual(client.get("/",auth=("admin",os.environ["TOMATO_ADMIN_PASSWORD"])).status_code, 200)
 
     def test_gemini_and_groq_free_provider_keys_are_discoverable(self):
         old_gemini=os.environ.get("GEMINI_API_KEY"); old_groq=os.environ.get("GROQ_API_KEY")

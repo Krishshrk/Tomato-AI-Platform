@@ -1,6 +1,6 @@
 """Tomato AI platform: small, self-contained reference implementation."""
 from __future__ import annotations
-import asyncio, json, os, re, secrets, time, uuid, math
+import asyncio, base64, binascii, hmac, json, os, re, secrets, time, uuid, math
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -79,33 +79,80 @@ def prompt_text(messages): return "\n".join(str(m.get("content","")) for m in me
 async def persist_trace(trace):
     if PG_URL:
         with psycopg.connect(PG_URL) as conn: conn.execute("INSERT INTO traces(trace_id,team_id,provider,route,prompt_tokens,completion_tokens,cost_inr,latency_ms,cache_hit,fallback,error,created_at,payload) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,to_timestamp(%s),%s) ON CONFLICT(trace_id) DO NOTHING",(trace["id"],trace["team_id"],trace["provider"],trace["route"],trace["prompt_tokens"],trace["completion_tokens"],trace["cost_inr"],trace["latency_ms"],trace["cache_hit"],trace["fallback"],trace["error"],trace["created_at"],Jsonb(trace)))
-    db=read(); db["traces"].append(trace); db["traces"]=db["traces"][-5000:]; await write(db)
+    db=read()
+    if not any(item.get("id")==trace.get("id") for item in db["traces"]): db["traces"].append(trace)
+    db["traces"]=db["traces"][-5000:]; await write(db)
 async def enqueue_trace(trace):
     if RDB: await asyncio.to_thread(RDB.xadd,"tomato:traces",{"payload":json.dumps(trace)},maxlen=100000,approximate=True)
     else: TRACE_Q.put_nowait(trace)
 async def trace_worker():
-    while True:
-        if RDB:
-            try:
-                RDB.xgroup_create("tomato:traces","trace-workers",id="0",mkstream=True)
-            except redis.exceptions.ResponseError: pass
-            rows=await asyncio.to_thread(RDB.xreadgroup,"trace-workers","gateway-1",{"tomato:traces":">"},count=100,block=1000)
-            for stream,items in rows:
-                for msgid,fields in items:
-                    try: await persist_trace(json.loads(fields["payload"]))
-                    finally: RDB.xack(stream,"trace-workers",msgid)
-        else:
+    if not RDB:
+        while True:
             item=await TRACE_Q.get()
             try: await persist_trace(item)
-            except Exception: pass
+            except Exception as exc: print(f"trace persistence failed: {type(exc).__name__}")
             finally: TRACE_Q.task_done()
+        return
+    stream="tomato:traces"; group="trace-workers"; consumer=f"trace-worker-{os.getenv('HOSTNAME','local')}-{os.getpid()}"
+    try: await asyncio.to_thread(RDB.xgroup_create,stream,group,id="0",mkstream=True)
+    except redis.exceptions.ResponseError as exc:
+        if "BUSYGROUP" not in str(exc): raise
+    async def consume(messages):
+        for msgid,fields in messages:
+            try:
+                await persist_trace(json.loads(fields["payload"]))
+                await asyncio.to_thread(RDB.xack,stream,group,msgid)
+            except Exception as exc:
+                # Leave failures pending; XAUTOCLAIM retries them after a worker restart.
+                print(f"trace persistence failed: {type(exc).__name__}")
+    while True:
+        try:
+            claimed=await asyncio.to_thread(RDB.xautoclaim,stream,group,consumer,1000,"0-0",count=100)
+            await consume(claimed[1])
+            rows=await asyncio.to_thread(RDB.xreadgroup,group,consumer,{stream:">"},count=100)
+            for _name,items in rows: await consume(items)
+            if not claimed[1] and not rows: await asyncio.sleep(.5)
+        except asyncio.CancelledError: raise
+        except Exception as exc:
+            print(f"trace queue read failed: {type(exc).__name__}")
+            await asyncio.sleep(1)
 @asynccontextmanager
 async def lifespan(app):
+    global TRACE_Q
     if PG_URL:
         with psycopg.connect(PG_URL) as conn:
             conn.execute("CREATE EXTENSION IF NOT EXISTS vector"); conn.execute("CREATE TABLE IF NOT EXISTS tomato_control(id integer PRIMARY KEY,payload jsonb NOT NULL)"); conn.execute("CREATE TABLE IF NOT EXISTS traces(trace_id text PRIMARY KEY,team_id text,provider text,route text,prompt_tokens int,completion_tokens int,cost_inr double precision,latency_ms double precision,cache_hit bool,fallback bool,error bool,created_at timestamptz,payload jsonb)"); conn.execute("CREATE TABLE IF NOT EXISTS semantic_cache(team_id text,model text,embedding vector(256),answer jsonb,provider text,expires timestamptz)"); conn.execute("CREATE INDEX IF NOT EXISTS semantic_cache_embedding_idx ON semantic_cache USING hnsw(embedding vector_cosine_ops)")
-    task=asyncio.create_task(trace_worker()); yield; task.cancel()
+    if not RDB: TRACE_Q=asyncio.Queue()
+    task=asyncio.create_task(trace_worker()) if os.getenv("TOMATO_TRACE_WORKER","1")=="1" else None
+    yield
+    if task:
+        task.cancel()
+        try: await task
+        except asyncio.CancelledError: pass
 app=FastAPI(title="Tomato AI Platform",version="1.0",lifespan=lifespan)
+
+@app.middleware("http")
+async def protect_admin(request:Request,call_next):
+    if request.url.path=="/" or request.url.path.startswith("/api/"):
+        if os.getenv("TOMATO_EVAL_HOOKS")=="1" and request.url.path in {"/api/eval/team","/api/eval/providers"}:
+            return await call_next(request)
+        expected=os.getenv("TOMATO_ADMIN_PASSWORD","")
+        if not expected:
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"detail":"Admin password is not configured"},status_code=503)
+        auth=request.headers.get("authorization","")
+        valid=False
+        if auth.startswith("Basic "):
+            try:
+                raw=base64.b64decode(auth[6:],validate=True).decode("utf-8")
+                username,password=raw.split(":",1)
+                expected_user=os.getenv("TOMATO_ADMIN_USERNAME","admin")
+                valid=hmac.compare_digest(username,expected_user) and hmac.compare_digest(password,expected)
+            except (ValueError,UnicodeDecodeError,binascii.Error): pass
+        if not valid:
+            from fastapi.responses import Response
+            return Response("Admin authentication required",status_code=401,headers={"WWW-Authenticate":'Basic realm="Tomato Admin", charset="UTF-8"'})
+    return await call_next(request)
 
 def team_for(auth):
     if not auth or not auth.startswith("Bearer "): raise HTTPException(401,"Missing bearer API key")
@@ -166,7 +213,6 @@ async def call_provider(provider,model,messages,data,stream=False):
 def health(): return {"status":"ok","providers":providers()}
 @app.post("/api/eval/team")
 async def create_team(body:dict):
-    if os.getenv("TOMATO_EVAL_HOOKS")!="1": raise HTTPException(404,"Evaluation hooks disabled")
     db=read(); tid="team_"+uuid.uuid4().hex[:8]; key="tomato_"+secrets.token_urlsafe(24); team={"id":tid,"name":body.get("name",tid),"rpm":int(body.get("rpm",60)),"budget_inr":float(body.get("budget_inr",1000)),"token_budget":int(body.get("token_budget",1000000)),"spent_inr":0.0,"tokens":0,"blocked_topics":body.get("blocked_topics",[]),"policy":body.get("policy","cheapest"),"cache_threshold":float(body.get("cache_threshold",0.92)),"cache_ttl":int(body.get("cache_ttl",300)),"cache_enabled":True,"created_at":time.time()}; db["teams"][tid]=team; db["keys"][key]={"team_id":tid}; await write(db); return {"api_key":key,"team_id":tid}
 @app.get("/api/eval/providers")
 def get_providers():

@@ -30,6 +30,9 @@ services:
       GROQ_INPUT_RATE_INR_PER_MILLION: ${GROQ_INPUT_RATE_INR_PER_MILLION:-0}
       GROQ_OUTPUT_RATE_INR_PER_MILLION: ${GROQ_OUTPUT_RATE_INR_PER_MILLION:-0}
       TOMATO_EVAL_HOOKS: "1"
+      TOMATO_ADMIN_USERNAME: ${TOMATO_ADMIN_USERNAME:-admin}
+      TOMATO_ADMIN_PASSWORD: ${TOMATO_ADMIN_PASSWORD:-}
+      TOMATO_TRACE_WORKER: "0"
       DATABASE_URL: postgresql://tomato:${POSTGRES_PASSWORD:-tomato-local}@postgres:5432/tomato
       REDIS_URL: redis://redis:6379/0
       TOMATO_DATA: /platform/persist/data.json
@@ -37,6 +40,17 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_started}
+  trace-worker:
+    build: .
+    command: ["python", "-m", "app.trace_worker"]
+    environment:
+      DATABASE_URL: postgresql://tomato:${POSTGRES_PASSWORD:-tomato-local}@postgres:5432/tomato
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      gateway: {condition: service_started}
+      postgres: {condition: service_healthy}
+      redis: {condition: service_started}
+    restart: unless-stopped
   refund-agent:
     profiles: ["agent"]
     build: .

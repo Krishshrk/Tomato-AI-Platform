@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 os.environ["TOMATO_EVAL_HOOKS"] = "1"
+os.environ["TOMATO_ADMIN_PASSWORD"] = "test-admin-password"
 from app import main
 import uvicorn
 
@@ -51,11 +52,14 @@ class RefundAgentEndToEnd(unittest.TestCase):
         result = self.agent.resolve("Can I get a refund for order T-1001?")
         message = result["choices"][0]["message"]
         self.assertIn("I can help", message["content"])
-        from urllib.request import urlopen
+        from urllib.request import Request, urlopen
         import json
         traces=[]
         for _ in range(40):
-            with urlopen(f"http://127.0.0.1:{self.port}/api/traces") as response:
+            import base64
+            token=base64.b64encode(f"admin:{os.environ['TOMATO_ADMIN_PASSWORD']}".encode()).decode()
+            req=Request(f"http://127.0.0.1:{self.port}/api/traces",headers={"Authorization":f"Basic {token}"})
+            with urlopen(req) as response:
                 traces=json.loads(response.read())["traces"]
             if len(traces)>=2: break
             time.sleep(.025)

@@ -1,13 +1,25 @@
 """Smoke checks against a running `docker compose up` deployment."""
 import json
+import base64
+import os
 import subprocess
 import time
+from pathlib import Path
 from urllib.request import Request, urlopen
 
 BASE = "http://127.0.0.1:8000"
+ADMIN_PASSWORD = os.getenv("TOMATO_ADMIN_PASSWORD", "")
+if not ADMIN_PASSWORD and Path(".env").exists():
+    for line in Path(".env").read_text(encoding="utf-8-sig").splitlines():
+        if line.startswith("TOMATO_ADMIN_PASSWORD="):
+            ADMIN_PASSWORD = line.partition("=")[2].strip().strip('"\'')
+            break
 
 def request(path, body=None, key=None, headers=None, method=None):
     hdr = {"Content-Type": "application/json", **(headers or {})}
+    if (path == "/" or path.startswith("/api/")) and ADMIN_PASSWORD and "Authorization" not in hdr:
+        token = base64.b64encode(f"admin:{ADMIN_PASSWORD}".encode()).decode()
+        hdr["Authorization"] = f"Basic {token}"
     if key: hdr["Authorization"] = f"Bearer {key}"
     raw = json.dumps(body).encode() if body is not None else None
     req = Request(BASE + path, data=raw, headers=hdr, method=method)

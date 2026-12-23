@@ -4,7 +4,7 @@ Python reference implementation of Tomato's internal model gateway. It exposes a
 
 ## Run with the service stack
 
-Requires Docker Compose. Set provider keys in the environment, then:
+Requires Docker Compose. Put provider keys and a long random `TOMATO_ADMIN_PASSWORD` in `.env`, then:
 
 ```powershell
 $env:GEMINI_API_KEY="your-google-ai-studio-key"
@@ -12,7 +12,13 @@ $env:GROQ_API_KEY="your-groq-cloud-key"
 docker compose up -d --build
 ```
 
-Open `http://localhost:8000`. The stack uses pgvector/Postgres for control state, durable trace records and vector cache, and Redis for per-key RPM counters plus a Redis Streams trace queue. The dashboard creates teams and keys, edits budgets/routing/cache policy, and shows usage and traces. `TOMATO_EVAL_HOOKS=1` enables the exact evaluation team/provider hooks. For local development without Docker, install `requirements.txt`, set `TOMATO_EVAL_HOOKS=1`, and run `uvicorn app.main:app --reload`; JSON file and process-local backends are used unless `DATABASE_URL` and `REDIS_URL` are set.
+Open `http://localhost:8000` and sign in to the browser's Basic Auth prompt with username `admin` and the password from `.env`. The stack uses pgvector/Postgres for control state, durable trace records and vector cache, and Redis for per-key RPM counters plus a Redis Streams trace queue. A separate `trace-worker` service consumes the queue. `TOMATO_EVAL_HOOKS=1` enables the exact unauthenticated evaluation team/provider hooks for local evaluation; production should set it to `0`. For local development without Docker, install `requirements.txt`, set `TOMATO_ADMIN_PASSWORD` and `TOMATO_EVAL_HOOKS=1`, and run `uvicorn app.main:app --reload`; JSON file and process-local backends are used unless `DATABASE_URL` and `REDIS_URL` are set.
+
+## Deploy on Render
+
+`render.yaml` defines a Docker web service, a separate always-on trace worker, Render Postgres with pgvector, and Redis-compatible Render Key Value. Create a Render Blueprint from this repository and provide `GEMINI_API_KEY`, `GROQ_API_KEY`, and a strong `TOMATO_ADMIN_PASSWORD` when prompted. The template disables public eval hooks and keeps the trace consumer out of the web process. The worker consumes Redis Streams independently and retries pending messages after failures. Render background workers and production-grade Postgres/Key Value plans are paid services; the Blueprint uses paid plans and should be reviewed in Render's deployment summary before creation. Free Render Postgres expires after 30 days and free services aren't intended for production.
+
+After deployment, open the gateway URL and authenticate with username `admin` and the password entered for `TOMATO_ADMIN_PASSWORD`. Check `/health`, `/docs`, and the dashboard. The managed database extension setup runs at gateway startup. Keep provider keys and the admin password in Render environment variables; do not commit `.env`.
 
 Create a team and key:
 

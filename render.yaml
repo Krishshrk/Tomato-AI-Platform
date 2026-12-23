@@ -1,0 +1,73 @@
+services:
+  - type: web
+    name: tomato-gateway
+    runtime: docker
+    region: singapore
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: tomato-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: tomato-redis
+          property: connectionString
+      - key: TOMATO_TRACE_WORKER
+        value: "0"
+      - key: TOMATO_EVAL_HOOKS
+        value: "0"
+      - key: TOMATO_ADMIN_USERNAME
+        value: admin
+      - key: TOMATO_ADMIN_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: GEMINI_INPUT_RATE_INR_PER_MILLION
+        value: "1000"
+      - key: GEMINI_OUTPUT_RATE_INR_PER_MILLION
+        value: "3000"
+      - key: GROQ_INPUT_RATE_INR_PER_MILLION
+        value: "1000"
+      - key: GROQ_OUTPUT_RATE_INR_PER_MILLION
+        value: "3000"
+
+  - type: worker
+    name: tomato-trace-worker
+    runtime: docker
+    region: singapore
+    plan: starter
+    dockerCommand: python -m app.trace_worker
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: tomato-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: tomato-redis
+          property: connectionString
+
+  - type: keyvalue
+    name: tomato-redis
+    region: singapore
+    plan: 256mb
+    maxmemoryPolicy: noeviction
+    persistenceMode: journal-snapshot
+    ipAllowList: []
+
+databases:
+  - name: tomato-postgres
+    region: singapore
+    plan: basic-256mb
+    databaseName: tomato
+    user: tomato
