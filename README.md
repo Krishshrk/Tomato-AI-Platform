@@ -63,6 +63,6 @@ python -m unittest discover -s tests -v
 python scripts/load_test.py
 ```
 
-The load harness sends 50 concurrent SSE-shaped mock-provider requests through FastAPI's in-process ASGI transport. On the development machine, one run reported p50 19.02 ms and p95 29.81 ms for 50 requests. That is a local gateway-path measurement with provider time excluded by using the mock, not a Docker, network, or production SLO measurement. Run `LOAD_ROUNDS=10` (PowerShell: `$env:LOAD_ROUNDS=10; python scripts/load_test.py`) to repeat batches.
+The load harness sends 50 concurrent SSE-shaped mock-provider requests through FastAPI's in-process ASGI transport. The latest local run reported p50 22.00 ms and p95 32.20 ms for 50 requests. That is a local gateway-path measurement with provider time excluded by using the mock, not a Docker, network, or production SLO measurement. Run `LOAD_ROUNDS=10` (PowerShell: `$env:LOAD_ROUNDS=10; python scripts/load_test.py`) to repeat batches.
 
 The smoke tests do not establish full checklist completion. Specifically, upstream token-by-token streaming, a user-facing team/key/policy admin UI, a separate durable eval worker, shadow traffic, a production-grade embedding model, and live two-provider fallback tests remain open. Dashboard and eval comparisons are prototypes; the local mock measurement must not be presented as the production 50-stream SLO.

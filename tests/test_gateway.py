@@ -66,6 +66,15 @@ class GatewaySmokeTests(unittest.TestCase):
                 "model": "auto", "messages": [{"role": "user", "content": "weapons"}]
             }).status_code, 400)
 
+            tight_key = self.create_team(client, token_budget=1)
+            over = client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {tight_key}"}, json={
+                "model":"auto", "messages":[{"role":"user","content":"hello"}]
+            })
+            self.assertEqual(over.status_code, 429)
+            self.assertEqual(over.json()["detail"]["error"], "token_budget_exceeded")
+            team = next(t for t in client.get("/api/teams").json()["teams"] if t["token_budget"]==1)
+            self.assertGreater(team["tokens"], 1)
+
     def test_pii_is_redacted_before_provider(self):
         with TestClient(main.app) as client:
             key = self.create_team(client)

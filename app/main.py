@@ -32,7 +32,7 @@ def read():
             conn.execute("INSERT INTO tomato_control(id,payload) VALUES(1,%s)",(Jsonb(default),)); return default
     if LOCAL_DB is not None: return LOCAL_DB
     try: LOCAL_DB=json.loads(DATA.read_text(encoding="utf-8"))
-    except Exception: LOCAL_DB={"teams":{},"keys":{},"prompts":{},"traces":[],"evals":[],"orders":{}}
+    except Exception: LOCAL_DB={"teams":{},"keys":{},"prompts":{"refund_agent":[{"version":1,"template":"You are Tomato's concise refund resolution agent. Use lookup_order for order questions. Never promise a refund until order eligibility is known.","variables":[]}]},"active_prompts":{"refund_agent":1},"traces":[],"evals":[],"orders":{}}
     return LOCAL_DB
 async def write(db):
     global LOCAL_DB, LOCAL_FLUSH, LOCAL_REV
@@ -77,6 +77,9 @@ async def persist_trace(trace):
     if PG_URL:
         with psycopg.connect(PG_URL) as conn: conn.execute("INSERT INTO traces(trace_id,team_id,provider,route,prompt_tokens,completion_tokens,cost_inr,latency_ms,cache_hit,fallback,error,created_at,payload) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,to_timestamp(%s),%s) ON CONFLICT(trace_id) DO NOTHING",(trace["id"],trace["team_id"],trace["provider"],trace["route"],trace["prompt_tokens"],trace["completion_tokens"],trace["cost_inr"],trace["latency_ms"],trace["cache_hit"],trace["fallback"],trace["error"],trace["created_at"],Jsonb(trace)))
     db=read(); db["traces"].append(trace); db["traces"]=db["traces"][-5000:]; await write(db)
+async def enqueue_trace(trace):
+    if RDB: await asyncio.to_thread(RDB.xadd,"tomato:traces",{"payload":json.dumps(trace)},maxlen=100000,approximate=True)
+    else: TRACE_Q.put_nowait(trace)
 async def trace_worker():
     while True:
         if RDB:
@@ -280,21 +283,26 @@ async def chat(request:Request,authorization:str|None=Header(default=None),x_tom
             try:
                 repaired,repair_usage=await call_provider(provider,data.get("model","auto"),repair_msgs,{})
                 result["content"]=repaired.get("content",result["content"])
-                usage={"prompt_tokens":int(usage.get("prompt_tokens",0))+int(repair_usage.get("prompt_tokens",repair_usage.get("input_tokens",0))),"completion_tokens":int(usage.get("completion_tokens",0))+int(repair_usage.get("completion_tokens",repair_usage.get("output_tokens",0)))}
+                usage={"prompt_tokens":int(usage.get("prompt_tokens",usage.get("input_tokens",0)))+int(repair_usage.get("prompt_tokens",repair_usage.get("input_tokens",0))),"completion_tokens":int(usage.get("completion_tokens",usage.get("output_tokens",0)))+int(repair_usage.get("completion_tokens",repair_usage.get("output_tokens",0)))}
                 jsonschema.validate(json.loads(result["content"]),schema)
             except Exception: raise HTTPException(502,{"error":"json_schema_validation_failed"})
     prompt_tokens=int(usage.get("prompt_tokens",usage.get("input_tokens",0)) or 0); completion_tokens=int(usage.get("completion_tokens",usage.get("output_tokens",0)) or 0); tokens=prompt_tokens+completion_tokens; cost=(prompt_tokens*PRICES.get(provider,{}).get("in",0)+completion_tokens*PRICES.get(provider,{}).get("out",0))/1_000_000
-    if team["spent_inr"]+cost>team["budget_inr"]: raise HTTPException(429,{"error":"budget_exceeded","budget_inr":team["budget_inr"],"spent_inr":team["spent_inr"]})
-    if team["tokens"]+tokens>team.get("token_budget",1000000): raise HTTPException(429,{"error":"token_budget_exceeded","token_budget":team.get("token_budget"),"tokens_used":team["tokens"]})
+    budget_error=None
+    if team["spent_inr"]+cost>team["budget_inr"]: budget_error={"error":"budget_exceeded","budget_inr":team["budget_inr"],"spent_inr":team["spent_inr"]+cost}
+    elif team["tokens"]+tokens>team.get("token_budget",1000000): budget_error={"error":"token_budget_exceeded","token_budget":team.get("token_budget"),"tokens_used":team["tokens"]+tokens}
+    # Account provider-reported usage even if the final response is rejected by a budget.
     team["spent_inr"]+=cost; team["tokens"]+=tokens; db["teams"][tid]=team; await write(db)
+    if budget_error:
+        latency=(time.perf_counter()-start)*1000
+        await enqueue_trace({"id":trace_id,"team_id":tid,"provider":provider,"route":team.get("policy"),"model":data.get("model","auto"),"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"cost_inr":round(cost,8),"latency_ms":round(latency,2),"cache_hit":cache_hit,"fallback":bool(errors),"error":True,"created_at":time.time()})
+        raise HTTPException(429,budget_error)
     if not cache_hit and not data.get("tools"):
         record={"embedding":cache_key,"result":result,"provider":provider,"expires":now+team["cache_ttl"]}; CACHE[ck]=record
         if PG_URL:
             with psycopg.connect(PG_URL) as conn: conn.execute("INSERT INTO semantic_cache(team_id,model,embedding,answer,provider,expires) VALUES(%s,%s,%s::vector,%s,%s,now()+(%s * interval '1 second'))",(tid,str(data.get("model","auto")),"["+",".join(map(str,cache_key))+"]",Jsonb(result),provider,team["cache_ttl"]))
         elif RDB: await asyncio.to_thread(RDB.setex,"cache:"+tid+":"+str(data.get("model","auto")),team["cache_ttl"],json.dumps(record))
     latency=(time.perf_counter()-start)*1000; trace={"id":trace_id,"team_id":tid,"provider":provider,"route":team.get("policy"),"model":data.get("model","auto"),"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"cost_inr":round(cost,8),"latency_ms":round(latency,2),"cache_hit":cache_hit,"fallback":bool(errors),"error":False,"created_at":time.time()}
-    if RDB: await asyncio.to_thread(RDB.xadd,"tomato:traces",{"payload":json.dumps(trace)},maxlen=100000,approximate=True)
-    else: TRACE_Q.put_nowait(trace)
+    await enqueue_trace(trace)
     if data.get("stream"):
         delta={"role":"assistant"}
         if result.get("tool_calls"): delta["tool_calls"]=result["tool_calls"]
