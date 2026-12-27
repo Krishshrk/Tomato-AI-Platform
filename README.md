@@ -1,5 +1,11 @@
 # Tomato AI Platform
 
+## Live demo
+
+Gateway and admin dashboard: [https://tomato-gateway-52oy.onrender.com/](https://tomato-gateway-52oy.onrender.com/)
+
+Admin username: `admin`. The password is configured privately as `TOMATO_ADMIN_PASSWORD` in Render and is intentionally not published in this public repository. The admin account can create API keys and change team settings.
+
 Python reference implementation of Tomato's internal model gateway. It exposes an OpenAI style `POST /v1/chat/completions`, a team and prompt control API, an admin dashboard, an async trace pipeline, a prompt evaluator, and a refund agent. Local runs use deterministic mock inference unless provider keys are configured. The zero-cost provider adapters are Gemini and Groq.
 
 ## Run with the service stack
